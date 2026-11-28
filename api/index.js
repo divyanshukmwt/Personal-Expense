@@ -3,10 +3,9 @@ const path = require('path');
 const os = require('os');
 
 const IS_VERCEL = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
-const SEED_DATA_FILE = path.join(__dirname, '..', 'data', 'tappy-data.json');
 const RUNTIME_DATA_FILE = IS_VERCEL
-  ? path.join(os.tmpdir(), 'tappy-data.json')
-  : SEED_DATA_FILE;
+  ? path.join(os.tmpdir(), 'tappy-devices-v2.json')
+  : path.join(__dirname, '..', 'data', 'tappy-devices-v2.json');
 
 const DEFAULT_CATEGORIES = [
   { id: 'cat_food', name: 'Food', emoji: '🍔', color: '#E06C65', order: 0 },
@@ -19,41 +18,14 @@ const DEFAULT_CATEGORIES = [
   { id: 'cat_emi', name: 'EMI', emoji: '🧾', color: '#E8A84E', order: 7 }
 ];
 
-const INITIAL_CSV_EXPENSES = [];
+// Per-device isolated state store (keyed by unique deviceId so devices never share data)
+let devicesStore = null;
 
-// In-memory state cache for warm serverless instances
-let memoryState = null;
-
-function buildInitialState() {
-  const catMap = {
-    food: 'cat_food',
-    transport: 'cat_transport',
-    shopping: 'cat_shopping',
-    entertainment: 'cat_entertainment',
-    health: 'cat_health',
-    personal: 'cat_personal',
-    other: 'cat_other',
-    emi: 'cat_emi'
-  };
-
-  const expenses = INITIAL_CSV_EXPENSES.map((row, idx) => {
-    const [y, m, d] = row.date.split('-').map(Number);
-    const [hh, mm] = row.time.split(':').map(Number);
-    const ts = new Date(y, m - 1, d, hh, mm, Math.max(0, 59 - idx)).getTime();
-    return {
-      id: `exp_csv_${idx}_${ts}`,
-      amount: Number(row.amount),
-      categoryId: catMap[row.category.toLowerCase()] || 'cat_other',
-      note: row.note,
-      isCredit: false,
-      timestamp: ts,
-      createdAt: ts
-    };
-  }).sort((a, b) => b.timestamp - a.timestamp);
-
+function createEmptyDeviceState() {
   return {
-    categories: DEFAULT_CATEGORIES,
-    expenses,
+    categories: DEFAULT_CATEGORIES.map((c) => ({ ...c })),
+    expenses: [],
+    deletedIds: [],
     settings: {
       currency: '₹',
       currencyCode: 'INR',
@@ -67,40 +39,39 @@ function buildInitialState() {
   };
 }
 
-function loadServerState() {
-  if (memoryState) return memoryState;
-
+function loadDevicesStore() {
+  if (devicesStore) return devicesStore;
   try {
     if (fs.existsSync(RUNTIME_DATA_FILE)) {
-      memoryState = JSON.parse(fs.readFileSync(RUNTIME_DATA_FILE, 'utf8'));
-      return memoryState;
+      devicesStore = JSON.parse(fs.readFileSync(RUNTIME_DATA_FILE, 'utf8'));
+      if (devicesStore && typeof devicesStore === 'object') return devicesStore;
     }
   } catch (_) {}
-
-  try {
-    if (fs.existsSync(SEED_DATA_FILE)) {
-      memoryState = JSON.parse(fs.readFileSync(SEED_DATA_FILE, 'utf8'));
-      return memoryState;
-    }
-  } catch (_) {}
-
-  memoryState = buildInitialState();
-  saveServerState(memoryState);
-  return memoryState;
+  devicesStore = {};
+  return devicesStore;
 }
 
-function saveServerState(state) {
+function getDeviceState(deviceId) {
+  if (!deviceId) return createEmptyDeviceState();
+  const store = loadDevicesStore();
+  if (!store[deviceId]) {
+    store[deviceId] = createEmptyDeviceState();
+  }
+  return store[deviceId];
+}
+
+function saveDeviceState(deviceId, state) {
+  if (!deviceId) return state;
+  const store = loadDevicesStore();
   state.updatedAt = Date.now();
-  memoryState = state;
+  store[deviceId] = state;
   try {
     const dir = path.dirname(RUNTIME_DATA_FILE);
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    fs.writeFileSync(RUNTIME_DATA_FILE, JSON.stringify(state, null, 2), 'utf8');
-  } catch (_) {
-    // Read-only filesystem fallback: memoryState still holds the updated state
-  }
+    fs.writeFileSync(RUNTIME_DATA_FILE, JSON.stringify(store, null, 2), 'utf8');
+  } catch (_) {}
   return state;
 }
 
@@ -123,7 +94,7 @@ function sendJSON(res, status, data) {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Device-Id',
     'Cache-Control': 'no-store'
   });
   res.end(JSON.stringify(data));
@@ -151,7 +122,7 @@ async function apiHandler(req, res) {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type'
+      'Access-Control-Allow-Headers': 'Content-Type, X-Device-Id'
     });
     return res.end();
   }
@@ -167,30 +138,48 @@ async function apiHandler(req, res) {
     ? `/api/${routedSubpath.replace(/^\/+/, '')}`
     : decodeURIComponent(qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl);
 
-  // 1. GET /api/state
+  const deviceId = (
+    searchParams.get('key') ||
+    searchParams.get('deviceId') ||
+    req.headers['x-device-id'] ||
+    ''
+  ).trim();
+
+  // 1. GET /api/state — Strictly isolated per deviceId (never shares across devices)
   if (pathname === '/api/state' && req.method === 'GET') {
-    const state = loadServerState();
+    if (!deviceId) {
+      return sendJSON(res, 200, createEmptyDeviceState());
+    }
+    const state = getDeviceState(deviceId);
     return sendJSON(res, 200, state);
   }
 
-  // 2. POST /api/state
+  // 2. POST /api/state — Updates only this deviceId's categories & Back-Tap queue
   if (pathname === '/api/state' && req.method === 'POST') {
     const raw = await readRequestBody(req);
     try {
       const incoming = JSON.parse(raw);
-      const current = loadServerState();
+      const targetDeviceId = (deviceId || incoming.deviceId || '').trim();
+      if (!targetDeviceId) {
+        return sendJSON(res, 200, { ok: true });
+      }
+      const current = getDeviceState(targetDeviceId);
       if (Array.isArray(incoming.categories)) current.categories = incoming.categories;
       if (Array.isArray(incoming.deletedIds)) {
         const mergedDel = new Set([...(current.deletedIds || []), ...incoming.deletedIds]);
         current.deletedIds = Array.from(mergedDel);
       }
-      if (Array.isArray(incoming.expenses)) {
-        const delSet = new Set(current.deletedIds || []);
-        current.expenses = incoming.expenses.filter((e) => !delSet.has(e.id));
+      // Remove any server-queued shortcut items that the device has already synced or deleted
+      if (Array.isArray(incoming.ackIds) || Array.isArray(incoming.deletedIds)) {
+        const removeSet = new Set([
+          ...(incoming.ackIds || []),
+          ...(current.deletedIds || [])
+        ]);
+        current.expenses = (current.expenses || []).filter((e) => !removeSet.has(e.id));
       }
       if (incoming.settings) current.settings = { ...current.settings, ...incoming.settings };
-      saveServerState(current);
-      return sendJSON(res, 200, { ok: true, state: current });
+      saveDeviceState(targetDeviceId, current);
+      return sendJSON(res, 200, { ok: true });
     } catch (e) {
       return sendJSON(res, 400, { ok: false, error: 'Invalid JSON' });
     }
@@ -198,7 +187,7 @@ async function apiHandler(req, res) {
 
   // 3. GET /api/categories-text OR /api/category-text
   if ((pathname === '/api/categories-text' || pathname === '/api/category-text') && req.method === 'GET') {
-    const state = loadServerState();
+    const state = getDeviceState(deviceId);
     const sorted = [...state.categories].sort((a, b) => a.order - b.order);
     const lines = sorted.map((c) => `${c.emoji} ${c.name}`).join('\n');
     res.writeHead(200, {
@@ -211,8 +200,10 @@ async function apiHandler(req, res) {
 
   // 4. GET /api/script
   if (pathname === '/api/script' && req.method === 'GET') {
-    const scriptCode = `// Tappy Prewritten All-in-One iOS Popup Script
+    const keySuffix = deviceId ? `?key=${encodeURIComponent(deviceId)}` : '';
+    const scriptCode = `// Tappy Prewritten All-in-One iOS Popup Script (Isolated Per Device)
 const SERVER = "${proto}://${host}";
+const KEY_QUERY = "${keySuffix}";
 
 const a1 = new Alert();
 a1.title = "How much did you spend?";
@@ -224,7 +215,7 @@ if (await a1.presentAlert() === -1) return;
 const amount = parseFloat(a1.textFieldValue(0));
 if (!amount || amount <= 0) return;
 
-const catReq = new Request(SERVER + "/api/categories-text");
+const catReq = new Request(SERVER + "/api/categories-text" + KEY_QUERY);
 const catText = await catReq.loadString();
 const cats = catText.split("\\n").map(s => s.trim()).filter(Boolean);
 
@@ -244,7 +235,7 @@ a3.addAction("Done");
 if (await a3.presentAlert() === -1) return;
 const note = a3.textFieldValue(0) || "";
 
-const logReq = new Request(SERVER + "/api/log");
+const logReq = new Request(SERVER + "/api/log" + KEY_QUERY);
 logReq.method = "POST";
 logReq.headers = { "Content-Type": "application/json" };
 logReq.body = JSON.stringify({ amount, cat: chosenCat, note });
@@ -258,9 +249,9 @@ Script.complete();`;
     return res.end(scriptCode);
   }
 
-  // 5. GET or POST /api/log (also supports /api/log/:amount/:cat/:note)
+  // 5. GET or POST /api/log (isolated by deviceId key)
   if (pathname === '/api/log' || pathname.startsWith('/api/log/')) {
-    const state = loadServerState();
+    let targetDeviceId = deviceId;
     let amountRaw = searchParams.get('amount') || searchParams.get('add');
     let catRaw = searchParams.get('cat') || searchParams.get('category');
     let noteRaw = searchParams.get('note') || '';
@@ -277,6 +268,7 @@ Script.complete();`;
       if (bodyStr) {
         try {
           const json = JSON.parse(bodyStr);
+          if (json.key || json.deviceId) targetDeviceId = String(json.key || json.deviceId).trim();
           if (json.amount !== undefined) amountRaw = json.amount;
           if (json.add !== undefined) amountRaw = json.add;
           if (json.cat !== undefined) catRaw = json.cat;
@@ -284,6 +276,7 @@ Script.complete();`;
           if (json.note !== undefined) noteRaw = json.note;
         } catch (_) {
           const formParams = new URLSearchParams(bodyStr);
+          if (formParams.has('key')) targetDeviceId = formParams.get('key').trim();
           if (formParams.has('amount')) amountRaw = formParams.get('amount');
           if (formParams.has('cat')) catRaw = formParams.get('cat');
           if (formParams.has('note')) noteRaw = formParams.get('note');
@@ -296,6 +289,9 @@ Script.complete();`;
       return sendJSON(res, 400, { ok: false, error: 'Valid amount is required' });
     }
 
+    // Use targetDeviceId or 'default_owner' only for un-keyed personal shortcut
+    const bucketKey = targetDeviceId || 'default_owner';
+    const state = getDeviceState(bucketKey);
     const matchedCat = matchCategory(state.categories, catRaw);
     const expense = {
       id: `exp_backtap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -309,10 +305,11 @@ Script.complete();`;
 
     state.expenses.unshift(expense);
     state.expenses.sort((a, b) => b.timestamp - a.timestamp);
-    saveServerState(state);
+    saveDeviceState(bucketKey, state);
 
     return sendJSON(res, 200, {
       ok: true,
+      deviceId: bucketKey,
       message: `Saved ${state.settings.currency}${expense.amount} in ${matchedCat.emoji} ${matchedCat.name}`,
       expense,
       category: matchedCat

@@ -6,6 +6,7 @@
 const DB_NAME = 'TappyExactIOSDB_v4';
 const DB_VERSION = 4;
 const LS_KEY = 'tappy_exact_ios_state_v4';
+const DEVICE_ID_KEY = 'tappy_private_device_id_v1';
 
 const IOS_COLORS = [
   { name: 'Food Coral', hex: '#E06C65' },
@@ -57,12 +58,26 @@ const INITIAL_CSV_EXPENSES = [];
 class TappyStorage {
   constructor() {
     this.db = null;
+    this.deviceId = this.getOrCreateDeviceId();
     this.state = {
       categories: [...DEFAULT_CATEGORIES],
       expenses: [],
       deletedIds: [],
       settings: { ...DEFAULT_SETTINGS }
     };
+  }
+
+  getOrCreateDeviceId() {
+    try {
+      let id = localStorage.getItem(DEVICE_ID_KEY);
+      if (!id) {
+        id = 'dev_' + Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
+        localStorage.setItem(DEVICE_ID_KEY, id);
+      }
+      return id;
+    } catch (_) {
+      return 'dev_local_' + Math.random().toString(36).slice(2, 9);
+    }
   }
 
   async init() {
@@ -133,7 +148,10 @@ class TappyStorage {
 
   async syncFromServer() {
     try {
-      const res = await fetch('./api/state', { cache: 'no-store' });
+      const res = await fetch(`./api/state?key=${encodeURIComponent(this.deviceId)}`, {
+        cache: 'no-store',
+        headers: { 'X-Device-Id': this.deviceId }
+      });
       if (!res.ok) return false;
       const serverState = await res.json();
       if (!serverState || !Array.isArray(serverState.expenses)) return false;
@@ -152,33 +170,23 @@ class TappyStorage {
       const deletedSet = new Set(this.state.deletedIds);
       const localMap = new Map(this.state.expenses.map((e) => [e.id, e]));
       let addedNew = false;
-      let serverHasDeleted = false;
-
-      // Remove any locally present item that was marked deleted
-      for (const id of deletedSet) {
-        if (localMap.has(id)) {
-          localMap.delete(id);
-          addedNew = true;
-        }
-      }
+      const ackIds = [];
 
       serverState.expenses.forEach((se) => {
-        if (deletedSet.has(se.id)) {
-          serverHasDeleted = true;
-          return;
-        }
+        ackIds.push(se.id);
+        if (deletedSet.has(se.id)) return;
         if (!localMap.has(se.id)) {
           localMap.set(se.id, se);
           addedNew = true;
         }
       });
 
-      if (serverHasDeleted) {
-        // Tell this server instance about our deletedIds so it purges them too
-        this.pushToServer();
+      if (ackIds.length > 0) {
+        // Acknowledge receipt so server clears queued shortcut items after saving to this iPhone
+        this.pushToServer(ackIds);
       }
 
-      if (addedNew || (this.state.expenses.length === 0 && localMap.size > 0)) {
+      if (addedNew) {
         this.state.expenses = Array.from(localMap.values()).sort((a, b) => b.timestamp - a.timestamp);
         this.syncMirror();
         await this.writeAllToIDB();
@@ -190,12 +198,22 @@ class TappyStorage {
     return false;
   }
 
-  async pushToServer() {
+  async pushToServer(ackIds = []) {
     try {
-      await fetch('./api/state', {
+      // Never upload local expenses to the server — only sync this device's categories, settings & ackIds
+      await fetch(`./api/state?key=${encodeURIComponent(this.deviceId)}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(this.state)
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Device-Id': this.deviceId
+        },
+        body: JSON.stringify({
+          deviceId: this.deviceId,
+          categories: this.state.categories,
+          settings: this.state.settings,
+          deletedIds: this.state.deletedIds || [],
+          ackIds
+        })
       });
     } catch (_) {}
   }

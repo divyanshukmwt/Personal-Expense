@@ -1585,8 +1585,9 @@
 
   function openQuickLaunchGuide(type) {
     const baseUrl = window.location.origin;
-    const categoriesApiUrl = `${baseUrl}/api/categories-text`;
-    const silentLogApiUrl = `${baseUrl}/api/log`;
+    const devKey = encodeURIComponent(storage.deviceId);
+    const categoriesApiUrl = `${baseUrl}/api/category-text?key=${devKey}`;
+    const silentLogApiUrl = `${baseUrl}/api/log?key=${devKey}`;
 
     openGenericSheet({
       title: 'Popup-Only Back Tap Script Setup',
