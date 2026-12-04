@@ -330,13 +330,17 @@ class TappyStorage {
     isLentReturn = false,
     linkedLentId = null,
     lentPerson = '',
+    lentDirection = null,
     timestamp = Date.now()
   }) {
     const numAmount = Number(amount);
     if (!numAmount || numAmount <= 0) return null;
 
     const resolvedCatId = categoryId || (this.state.categories[0] && this.state.categories[0].id) || 'cat_food';
-    const isLentOut = resolvedCatId === 'cat_lent' && !isCredit && !isLentReturn;
+    const isLentTrackerEntry = resolvedCatId === 'cat_lent' && !isLentReturn;
+    const resolvedDirection = isLentTrackerEntry
+      ? (lentDirection || (isCredit ? 'borrowed' : 'lent'))
+      : null;
     const cleanNote = String(note || '').trim();
 
     const expense = {
@@ -345,14 +349,15 @@ class TappyStorage {
       categoryId: resolvedCatId,
       note: cleanNote,
       isCredit: Boolean(isCredit),
-      isLent: isLentOut,
+      isLent: isLentTrackerEntry,
+      lentDirection: resolvedDirection, // 'lent' (they owe you) | 'borrowed' (you owe them)
       isLentReturn: Boolean(isLentReturn),
       linkedLentId: linkedLentId || null,
-      lentPerson: isLentOut ? (String(lentPerson || cleanNote || 'Someone').trim()) : (lentPerson || ''),
-      lentStatus: isLentOut ? 'owed' : null,
-      lentReturnedAmount: isLentOut ? 0 : null,
+      lentPerson: isLentTrackerEntry ? (String(lentPerson || cleanNote || 'Someone').trim()) : (lentPerson || ''),
+      lentStatus: isLentTrackerEntry ? 'owed' : null,
+      lentReturnedAmount: isLentTrackerEntry ? 0 : null,
       lentReturnedAt: null,
-      lentReturns: isLentOut ? [] : null,
+      lentReturns: isLentTrackerEntry ? [] : null,
       timestamp: Number(timestamp) || Date.now(),
       createdAt: Date.now()
     };
@@ -363,7 +368,7 @@ class TappyStorage {
     return expense;
   }
 
-  async recordLentRepayment(lentExpenseId, returnAmount, returnNote = '') {
+  async recordLentRepayment(lentExpenseId, returnAmount, returnNote = '', customTimestamp = Date.now()) {
     const idx = this.state.expenses.findIndex((e) => e.id === lentExpenseId);
     if (idx === -1) return null;
 
@@ -374,41 +379,49 @@ class TappyStorage {
     const alreadyReturned = Number(lentExp.lentReturnedAmount) || 0;
     const nextReturned = Math.round((alreadyReturned + amt) * 100) / 100;
     const isFullySettled = nextReturned >= lentExp.amount - 0.005;
-    const nowTs = Date.now();
+    const actionTs = Number(customTimestamp) || Date.now();
     const personName = lentExp.lentPerson || lentExp.note || 'Someone';
+    const isBorrowed = lentExp.lentDirection === 'borrowed';
 
     const returnRecord = {
-      id: 'ret_' + nowTs + '_' + Math.random().toString(36).slice(2, 5),
+      id: 'ret_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
       amount: amt,
-      timestamp: nowTs,
+      timestamp: actionTs,
       note: String(returnNote || '').trim()
     };
 
     lentExp.isLent = true;
+    lentExp.lentDirection = isBorrowed ? 'borrowed' : 'lent';
     lentExp.lentPerson = personName;
     lentExp.lentReturnedAmount = Math.min(lentExp.amount, nextReturned);
     lentExp.lentStatus = isFullySettled ? 'settled' : 'owed';
     if (isFullySettled) {
-      lentExp.lentReturnedAt = nowTs;
+      lentExp.lentReturnedAt = actionTs;
     }
     if (!Array.isArray(lentExp.lentReturns)) {
       lentExp.lentReturns = [];
     }
     lentExp.lentReturns.push(returnRecord);
 
-    // Also add a clear "Returned" entry in History so you see when they paid you back
+    // Clean note: avoid duplicating personName if user left person's name in note box
+    const cleanRetNote = String(returnNote || '').trim();
+    const extraNote = cleanRetNote && cleanRetNote.toLowerCase() !== personName.toLowerCase()
+      ? ` • ${cleanRetNote}`
+      : '';
+
     const returnEntry = {
-      id: 'exp_ret_' + nowTs + '_' + Math.random().toString(36).slice(2, 6),
+      id: 'exp_ret_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
       amount: amt,
       categoryId: 'cat_lent',
-      note: returnNote ? `${personName} • ${returnNote}` : `Returned by ${personName}`,
-      isCredit: true,
+      note: isBorrowed ? `Paid back to ${personName}${extraNote}` : `Returned by ${personName}${extraNote}`,
+      isCredit: !isBorrowed, // Receiving back = credit (+); paying back = outgoing
       isLent: false,
+      lentDirection: isBorrowed ? 'paid_back' : 'received_back',
       isLentReturn: true,
       linkedLentId: lentExp.id,
       lentPerson: personName,
-      timestamp: nowTs,
-      createdAt: nowTs
+      timestamp: actionTs,
+      createdAt: Date.now()
     };
 
     this.state.expenses.unshift(returnEntry);

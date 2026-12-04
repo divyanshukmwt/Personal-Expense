@@ -826,6 +826,99 @@ input[type="number"] {
   border-radius: 999px;
 }
 
+.lent-badge-borrowed {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: #5A9EE8;
+  background: rgba(90, 158, 232, 0.16);
+  border: 0.5px solid rgba(90, 158, 232, 0.45);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.lent-summary-val.borrowed,
+.lent-card-owed-amt.borrowed {
+  color: #5A9EE8;
+}
+
+.lent-return-btn.pay-back-btn {
+  background: rgba(90, 158, 232, 0.16);
+  border-color: rgba(90, 158, 232, 0.45);
+  color: #5A9EE8;
+}
+
+/* Tap Screen Pending Lent / Borrowed Quick-Settle Strip */
+.tap-pending-lent-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 2px 0 4px;
+}
+
+.tap-pending-lent-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #8E8E93;
+  text-transform: uppercase;
+  padding: 0 2px;
+}
+
+.tap-pending-lent-strip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow-x: auto;
+  padding: 2px 0;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.tap-pending-lent-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.pending-lent-chip {
+  flex-shrink: 0;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: #1B1B1F;
+  border: 1px solid #2D2D34;
+  color: #D8D8DF;
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.pending-lent-chip .chip-date {
+  font-size: 11px;
+  color: #78787E;
+  font-weight: 500;
+}
+
+.pending-lent-chip.selected {
+  background: rgba(72, 199, 116, 0.18);
+  border-color: var(--tappy-green);
+  color: var(--tappy-green);
+}
+
+.pending-lent-chip.selected.payback-mode {
+  background: rgba(90, 158, 232, 0.18);
+  border-color: #5A9EE8;
+  color: #5A9EE8;
+}
+
+.pending-lent-chip.selected .chip-date {
+  color: inherit;
+  opacity: 0.85;
+}
+
 /* Dedicated Lent Manager View inside History */
 .lent-summary-row {
   display: grid;

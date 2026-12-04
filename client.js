@@ -14,6 +14,7 @@
     dateMode: 'today', // 'today' | 'yesterday' | 'custom'
     customDateStr: '',
     isCredit: false,
+    selectedPendingLentId: null,
 
     // History filter ('today' | 'week' | 'month' | 'all')
     historyRange: 'today',
@@ -224,6 +225,93 @@
   // ==========================================================================
   // SCREEN 1: "TAP" TAB (How much? + Categories + Date + Keypad + Save)
   // ==========================================================================
+  function formatShortDate(ts) {
+    const d = new Date(ts);
+    const now = new Date();
+    if (isSameDay(ts, now)) return 'Today';
+    const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (isSameDay(ts, yest)) return 'Yesterday';
+    return d.toLocaleDateString('en-US', {
+      day: 'numeric',
+      month: 'short',
+      year: d.getFullYear() !== now.getFullYear() ? '2-digit' : undefined
+    });
+  }
+
+  function renderTapPendingLentBar() {
+    const barEl = document.getElementById('tap-pending-lent-bar');
+    const labelEl = document.getElementById('tap-pending-lent-label');
+    const stripEl = document.getElementById('tap-pending-lent-strip');
+    if (!barEl || !labelEl || !stripEl) return;
+
+    const isLentSelected = ui.selectedCategoryId === 'cat_lent';
+    if (!isLentSelected) {
+      ui.selectedPendingLentId = null;
+      barEl.classList.add('hidden');
+      return;
+    }
+
+    // Search ALL-TIME pending entries (including previous months / way back!)
+    // - If Credit is ON (money coming IN): show pending "Owed to You" entries so you can settle who gave money back
+    // - If Credit is OFF (money going OUT): show pending "You Owe" (borrowed) entries so you can settle who you paid back
+    const targetDirection = ui.isCredit ? 'lent' : 'borrowed';
+    const pendingList = storage.state.expenses.filter((e) => {
+      if (!isLentEntry(e)) return false;
+      if (getLentRemaining(e) <= 0.005) return false;
+      const dir = e.lentDirection === 'borrowed' ? 'borrowed' : 'lent';
+      return dir === targetDirection;
+    });
+
+    if (ui.selectedPendingLentId && !pendingList.some((e) => e.id === ui.selectedPendingLentId)) {
+      ui.selectedPendingLentId = null;
+    }
+
+    if (pendingList.length === 0) {
+      barEl.classList.add('hidden');
+      return;
+    }
+
+    barEl.classList.remove('hidden');
+    labelEl.textContent = ui.isCredit
+      ? `PENDING TO RECEIVE BACK (${pendingList.length}) • TAP TO SETTLE`
+      : `PENDING YOU OWE (${pendingList.length}) • TAP TO PAY BACK`;
+
+    stripEl.innerHTML = '';
+    pendingList.forEach((exp) => {
+      const person = exp.lentPerson || exp.note || 'Someone';
+      const remaining = getLentRemaining(exp);
+      const isSelected = ui.selectedPendingLentId === exp.id;
+
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = `pending-lent-chip${isSelected ? ' selected' : ''}${!ui.isCredit ? ' payback-mode' : ''}`;
+      chip.innerHTML = `
+        <span>${isSelected ? '✓ ' : ''}${person}</span>
+        <span>${formatCurrency(remaining)}</span>
+        <span class="chip-date">${formatShortDate(exp.timestamp)}</span>
+      `;
+
+      chip.addEventListener('click', () => {
+        triggerClick('tap');
+        if (ui.selectedPendingLentId === exp.id) {
+          ui.selectedPendingLentId = null;
+        } else {
+          ui.selectedPendingLentId = exp.id;
+          const noteInput = document.getElementById('tap-note-input');
+          if (noteInput && !noteInput.value.trim()) {
+            noteInput.value = person;
+          }
+          if ((parseFloat(ui.keypadInput) || 0) <= 0) {
+            ui.keypadInput = String(remaining);
+          }
+        }
+        renderTapAmount();
+      });
+
+      stripEl.appendChild(chip);
+    });
+  }
+
   function renderTapAmount() {
     const curEl = document.getElementById('tap-currency');
     const digitsEl = document.getElementById('tap-digits');
@@ -246,12 +334,22 @@
     digitsEl.classList.toggle('long', displayStr.length > 8);
 
     const isLentSelected = ui.selectedCategoryId === 'cat_lent';
+    renderTapPendingLentBar();
+
+    const selectedPending = ui.selectedPendingLentId
+      ? storage.state.expenses.find((e) => e.id === ui.selectedPendingLentId)
+      : null;
     const isLentMode = isLentSelected && !ui.isCredit;
 
     // Update Credit / Lent visual theme on Tap Screen
     if (labelEl) {
-      if (ui.isCredit) {
-        labelEl.textContent = isLentSelected ? 'Returned by someone?' : 'How much credited? (Added)';
+      if (isLentSelected && selectedPending) {
+        const pName = selectedPending.lentPerson || selectedPending.note || 'Someone';
+        labelEl.textContent = ui.isCredit
+          ? `Received back from ${pName}`
+          : `Paying back ${pName}`;
+      } else if (ui.isCredit) {
+        labelEl.textContent = isLentSelected ? 'Taken / Returned? (Pick pending or add new)' : 'How much credited? (Added)';
       } else if (isLentMode) {
         labelEl.textContent = 'Lent to someone?';
       } else {
@@ -279,8 +377,10 @@
     saveBtn.classList.toggle('ready', numVal > 0);
     saveBtn.classList.toggle('credit-active', ui.isCredit);
     saveBtn.classList.toggle('lent-active', isLentMode);
-    if (ui.isCredit) {
-      saveBtn.textContent = isLentSelected ? 'Save Returned (+)' : 'Save Credit (+)';
+    if (isLentSelected && selectedPending) {
+      saveBtn.textContent = ui.isCredit ? 'Save Received Back ✓' : 'Save Paid Back ✓';
+    } else if (ui.isCredit) {
+      saveBtn.textContent = isLentSelected ? 'Save Borrowed (+)' : 'Save Credit (+)';
     } else if (isLentMode) {
       saveBtn.textContent = 'Save Lent 🤝';
     } else {
@@ -410,6 +510,34 @@
     const note = noteInput.value.trim();
     const cat = getCategoryById(ui.selectedCategoryId);
 
+    // If settling a pending Lent / Borrowed entry selected on the Tap screen
+    if (cat.id === 'cat_lent' && ui.selectedPendingLentId) {
+      const targetId = ui.selectedPendingLentId;
+      const res = await storage.recordLentRepayment(targetId, amount, note, timestamp);
+      triggerClick('save');
+
+      ui.keypadInput = '0';
+      ui.dateMode = 'today';
+      ui.customDateStr = '';
+      ui.isCredit = false;
+      ui.selectedPendingLentId = null;
+      noteInput.value = '';
+      renderTapView();
+      renderHistoryView();
+      renderSpendingView();
+
+      if (res) {
+        const pName = res.lentExp.lentPerson || 'Someone';
+        const isBorrowed = res.lentExp.lentDirection === 'borrowed';
+        showToast(
+          isBorrowed
+            ? `✓ Paid back ${formatCurrency(amount)} to ${pName}`
+            : `💚 Received back ${formatCurrency(amount)} from ${pName}`
+        );
+      }
+      return;
+    }
+
     const saved = await storage.addExpense({
       amount,
       categoryId: cat.id,
@@ -425,13 +553,16 @@
     ui.dateMode = 'today';
     ui.customDateStr = '';
     ui.isCredit = false;
+    ui.selectedPendingLentId = null;
     noteInput.value = '';
     renderTapView();
 
-    const toastMsg = saved.isCredit
+    const toastMsg = saved.isLent
+      ? (saved.lentDirection === 'borrowed'
+        ? `🤝 Borrowed ${formatCurrency(saved.amount)} from ${saved.lentPerson || 'Someone'}`
+        : `🤝 Lent ${formatCurrency(saved.amount)} to ${saved.lentPerson || 'Someone'}`)
+      : saved.isCredit
       ? `💚 +${formatCurrency(saved.amount)} credited in ${cat.name}`
-      : saved.isLent
-      ? `🤝 ${formatCurrency(saved.amount)} lent to ${saved.lentPerson || 'Someone'}`
       : `${cat.emoji} ${formatCurrency(saved.amount)} saved in ${cat.name}`;
 
     showToast(toastMsg, async () => {
@@ -594,7 +725,7 @@
   }
 
   function isLentEntry(exp) {
-    return Boolean(exp && (exp.isLent || (exp.categoryId === 'cat_lent' && !exp.isCredit && !exp.isLentReturn)));
+    return Boolean(exp && !exp.isLentReturn && (exp.isLent || exp.categoryId === 'cat_lent'));
   }
 
   function getLentRemaining(exp) {
@@ -605,17 +736,18 @@
   function openLentRepaymentModal(lentExp) {
     const person = lentExp.lentPerson || lentExp.note || 'Someone';
     const remaining = getLentRemaining(lentExp);
+    const isBorrowed = lentExp.lentDirection === 'borrowed';
 
     openGenericSheet({
-      title: `Received from ${person}`,
+      title: isBorrowed ? `Pay back ${person}` : `Received from ${person}`,
       bodyHTML: `
         <div class="sheet-field">
-          <label class="sheet-label" for="lent-return-amount">AMOUNT RETURNED (REMAINING: ${formatCurrency(remaining)})</label>
+          <label class="sheet-label" for="lent-return-amount">${isBorrowed ? 'AMOUNT PAID BACK' : 'AMOUNT RETURNED'} (REMAINING: ${formatCurrency(remaining)})</label>
           <input type="number" id="lent-return-amount" class="sheet-text-input large-num" value="${remaining}" min="0.01" step="0.01" />
         </div>
         <div class="sheet-field">
           <label class="sheet-label" for="lent-return-note">NOTE (OPTIONAL)</label>
-          <input type="text" id="lent-return-note" class="sheet-text-input" placeholder="e.g. UPI / Cash returned" maxlength="60" />
+          <input type="text" id="lent-return-note" class="sheet-text-input" placeholder="e.g. UPI / Cash" maxlength="60" />
         </div>
       `,
       actionText: 'Confirm ✓',
@@ -630,7 +762,11 @@
         closeGenericSheet();
         renderHistoryView();
         renderSpendingView();
-        showToast(`💚 ${formatCurrency(amt)} received back from ${person}`);
+        showToast(
+          isBorrowed
+            ? `✓ Paid back ${formatCurrency(amt)} to ${person}`
+            : `💚 ${formatCurrency(amt)} received back from ${person}`
+        );
       }
     });
   }
@@ -641,20 +777,22 @@
     const totalLabelEl = document.querySelector('.total-bar-label');
     const creditSubEl = document.getElementById('history-credit-sub');
 
-    const lentItems = storage.state.expenses.filter((e) => isLentEntry(e));
-    const pending = lentItems.filter((e) => getLentRemaining(e) > 0.005);
-    const settled = lentItems.filter((e) => getLentRemaining(e) <= 0.005);
+    // Always show ALL-TIME lent & borrowed records (including previous months & way back)
+    const allLentItems = storage.state.expenses.filter((e) => isLentEntry(e));
+    const pendingOwedToYou = allLentItems.filter((e) => e.lentDirection !== 'borrowed' && getLentRemaining(e) > 0.005);
+    const pendingYouOwe = allLentItems.filter((e) => e.lentDirection === 'borrowed' && getLentRemaining(e) > 0.005);
+    const settled = allLentItems.filter((e) => getLentRemaining(e) <= 0.005);
 
-    const totalOwed = pending.reduce((sum, e) => sum + getLentRemaining(e), 0);
-    const totalReturned = lentItems.reduce((sum, e) => sum + (Number(e.lentReturnedAmount) || 0), 0);
+    const totalOwedToYou = pendingOwedToYou.reduce((sum, e) => sum + getLentRemaining(e), 0);
+    const totalYouOwe = pendingYouOwe.reduce((sum, e) => sum + getLentRemaining(e), 0);
 
     if (totalLabelEl) totalLabelEl.textContent = 'Owed to you';
-    totalEl.textContent = formatCurrency(totalOwed);
+    totalEl.textContent = formatCurrency(totalOwedToYou);
     totalEl.classList.remove('credit-positive');
-    totalEl.classList.toggle('lent-amber', totalOwed > 0);
+    totalEl.classList.toggle('lent-amber', totalOwedToYou > 0);
     if (creditSubEl) {
-      if (totalReturned > 0) {
-        creditSubEl.textContent = `Returned back: ${formatCurrency(totalReturned)}`;
+      if (totalYouOwe > 0) {
+        creditSubEl.textContent = `You owe: ${formatCurrency(totalYouOwe)}`;
         creditSubEl.classList.remove('hidden');
       } else {
         creditSubEl.classList.add('hidden');
@@ -668,25 +806,25 @@
     summaryEl.className = 'lent-summary-row';
     summaryEl.innerHTML = `
       <div class="lent-summary-card">
-        <span class="lent-summary-label">Pending (Owed)</span>
-        <span class="lent-summary-val owed">${formatCurrency(totalOwed)}</span>
+        <span class="lent-summary-label">Owed to You</span>
+        <span class="lent-summary-val owed">${formatCurrency(totalOwedToYou)}</span>
       </div>
       <div class="lent-summary-card">
-        <span class="lent-summary-label">Received Back</span>
-        <span class="lent-summary-val returned">${formatCurrency(totalReturned)}</span>
+        <span class="lent-summary-label">You Owe</span>
+        <span class="lent-summary-val borrowed">${formatCurrency(totalYouOwe)}</span>
       </div>
     `;
     container.appendChild(summaryEl);
 
-    if (lentItems.length === 0) {
+    if (allLentItems.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'empty-placeholder';
-      empty.innerHTML = 'No lent money tracked yet.<br/><span style="font-size:12.5px; color:#55555B;">Select 🤝 Lent on the Tap screen and type the person\'s name.</span>';
+      empty.innerHTML = 'No lent or borrowed entries yet.<br/><span style="font-size:12.5px; color:#55555B;">Select 🤝 Lent on Tap to lend money, or 🤝 Lent + Credit when someone gives you money.</span>';
       container.appendChild(empty);
       return;
     }
 
-    const renderCards = (list, heading, isPending) => {
+    const renderCards = (list, heading, mode) => {
       if (list.length === 0) return;
       const lbl = document.createElement('div');
       lbl.className = 'lent-section-label';
@@ -697,35 +835,51 @@
         const person = exp.lentPerson || exp.note || 'Someone';
         const remaining = getLentRemaining(exp);
         const returnedAmt = Number(exp.lentReturnedAmount) || 0;
+        const isBorrowed = exp.lentDirection === 'borrowed';
+        const isPending = mode !== 'settled';
         const card = document.createElement('div');
         card.className = 'lent-card';
+
+        const avatarBg = !isPending
+          ? 'rgba(72, 199, 116, 0.16)'
+          : isBorrowed
+          ? 'rgba(90, 158, 232, 0.18)'
+          : 'rgba(255, 159, 10, 0.16)';
+
+        const badgeHtml = !isPending
+          ? '<span class="lent-badge-settled">SETTLED ✓</span>'
+          : isBorrowed
+          ? '<span class="lent-badge-borrowed">YOU OWE</span>'
+          : '<span class="lent-badge-owed">OWED TO YOU</span>';
+
+        const amtClass = !isPending ? ' settled' : (isBorrowed ? ' borrowed' : '');
+        const actionWord = isBorrowed ? 'Borrowed' : 'Lent';
+        const settledWord = isBorrowed ? 'Paid back' : 'Returned';
 
         card.innerHTML = `
           <div class="lent-card-top">
             <div class="lent-card-left">
-              <div class="expense-avatar-circle" style="background: ${isPending ? 'rgba(255, 159, 10, 0.16)' : 'rgba(72, 199, 116, 0.16)'}">
+              <div class="expense-avatar-circle" style="background: ${avatarBg}">
                 🤝
               </div>
               <div style="min-width:0;">
                 <div class="lent-card-person">
                   <span>${person}</span>
-                  ${isPending
-                    ? '<span class="lent-badge-owed">OWED</span>'
-                    : '<span class="lent-badge-settled">RETURNED ✓</span>'}
+                  ${badgeHtml}
                 </div>
                 <div class="lent-card-meta">
-                  Lent on ${formatDayGroupLabel(exp.timestamp)} • ${formatTime12h(exp.timestamp)}
-                  ${exp.lentReturnedAt ? `<br/>Returned ${formatDayGroupLabel(exp.lentReturnedAt)} • ${formatTime12h(exp.lentReturnedAt)}` : ''}
+                  ${actionWord} ${formatShortDate(exp.timestamp)} • ${formatTime12h(exp.timestamp)}
+                  ${exp.lentReturnedAt ? `<br/>${settledWord} ${formatShortDate(exp.lentReturnedAt)} • ${formatTime12h(exp.lentReturnedAt)}` : ''}
                 </div>
               </div>
             </div>
             <div class="lent-card-right">
-              <div class="lent-card-owed-amt${isPending ? '' : ' settled'}">${formatCurrency(isPending ? remaining : exp.amount)}</div>
+              <div class="lent-card-owed-amt${amtClass}">${formatCurrency(isPending ? remaining : exp.amount)}</div>
               ${returnedAmt > 0 && isPending ? `<div class="lent-card-total-sub">of ${formatCurrency(exp.amount)}</div>` : ''}
             </div>
           </div>
           <div class="lent-card-actions">
-            ${isPending ? '<button type="button" class="lent-return-btn">✓ Received Back</button>' : ''}
+            ${isPending ? `<button type="button" class="lent-return-btn${isBorrowed ? ' pay-back-btn' : ''}">${isBorrowed ? '✓ Paid Back' : '✓ Received Back'}</button>` : ''}
             <button type="button" class="lent-edit-btn">Edit</button>
           </div>
         `;
@@ -743,8 +897,9 @@
       });
     };
 
-    renderCards(pending, `Pending (${pending.length})`, true);
-    renderCards(settled, `Settled (${settled.length})`, false);
+    renderCards(pendingOwedToYou, `Pending — Owed to You (${pendingOwedToYou.length})`, 'owed');
+    renderCards(pendingYouOwe, `Pending — You Owe (${pendingYouOwe.length})`, 'borrowed');
+    renderCards(settled, `Settled (${settled.length})`, 'settled');
   }
 
   function renderHistoryView() {
@@ -874,13 +1029,19 @@
 
         let badgeHtml = '';
         if (exp.isLentReturn) {
-          badgeHtml = '<span class="lent-badge-settled">RETURNED</span>';
+          badgeHtml = exp.lentDirection === 'paid_back'
+            ? '<span class="lent-badge-settled">PAID BACK</span>'
+            : '<span class="lent-badge-settled">RETURNED</span>';
+        } else if (isLentRow) {
+          if (lentRemaining <= 0.005) {
+            badgeHtml = '<span class="lent-badge-settled">SETTLED ✓</span>';
+          } else if (exp.lentDirection === 'borrowed') {
+            badgeHtml = '<span class="lent-badge-borrowed">YOU OWE</span>';
+          } else {
+            badgeHtml = '<span class="lent-badge-owed">OWED</span>';
+          }
         } else if (exp.isCredit) {
           badgeHtml = '<span class="credit-badge-pill">+ CREDIT</span>';
-        } else if (isLentRow) {
-          badgeHtml = lentRemaining > 0.005
-            ? '<span class="lent-badge-owed">OWED</span>'
-            : '<span class="lent-badge-settled">RETURNED ✓</span>';
         }
 
         const amountColorClass = exp.isCredit
@@ -1166,19 +1327,24 @@
     // Interactive Spending Trend Bar Chart (Week / Month / Year)
     renderSpendingChart(period, spendingEntries, totalSpent, dailyAvg, now);
 
-    // Update Compact Money Lent Banner on Spending Screen
+    // Update Compact Money Lent Banner on Spending Screen (All-Time Pending)
     const lentBanner = document.getElementById('spending-lent-banner');
     if (lentBanner) {
       const allLent = storage.state.expenses.filter((e) => isLentEntry(e));
-      const pendingLent = allLent.filter((e) => getLentRemaining(e) > 0.005);
-      const totalOwed = pendingLent.reduce((s, e) => s + getLentRemaining(e), 0);
+      const pendingOwed = allLent.filter((e) => e.lentDirection !== 'borrowed' && getLentRemaining(e) > 0.005);
+      const pendingYouOwe = allLent.filter((e) => e.lentDirection === 'borrowed' && getLentRemaining(e) > 0.005);
+      const totalOwed = pendingOwed.reduce((s, e) => s + getLentRemaining(e), 0);
+      const totalYouOwe = pendingYouOwe.reduce((s, e) => s + getLentRemaining(e), 0);
+      const pendingCount = pendingOwed.length + pendingYouOwe.length;
 
       if (allLent.length > 0) {
         lentBanner.classList.remove('hidden');
-        document.getElementById('spending-lent-amount').textContent = formatCurrency(totalOwed);
-        document.getElementById('spending-lent-sub').textContent = pendingLent.length > 0
-          ? `${pendingLent.length} pending • Tap to mark returned`
-          : 'All lent money returned ✓';
+        document.getElementById('spending-lent-amount').textContent = totalOwed > 0
+          ? formatCurrency(totalOwed)
+          : formatCurrency(totalYouOwe);
+        document.getElementById('spending-lent-sub').textContent = pendingCount > 0
+          ? `${pendingOwed.length > 0 ? `${pendingOwed.length} owed to you` : ''}${pendingOwed.length > 0 && pendingYouOwe.length > 0 ? ' • ' : ''}${pendingYouOwe.length > 0 ? `${pendingYouOwe.length} you owe` : ''}`
+          : 'All lent & borrowed settled ✓';
       } else {
         lentBanner.classList.add('hidden');
       }
