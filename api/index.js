@@ -15,7 +15,8 @@ const DEFAULT_CATEGORIES = [
   { id: 'cat_health', name: 'Health', emoji: '💊', color: '#48C774', order: 4 },
   { id: 'cat_personal', name: 'Personal', emoji: '👤', color: '#5A9EE8', order: 5 },
   { id: 'cat_other', name: 'Other', emoji: '✨', color: '#8FA3BF', order: 6 },
-  { id: 'cat_emi', name: 'EMI', emoji: '🧾', color: '#E8A84E', order: 7 }
+  { id: 'cat_emi', name: 'EMI', emoji: '🧾', color: '#E8A84E', order: 7 },
+  { id: 'cat_lent', name: 'Lent', emoji: '🤝', color: '#FF9F0A', order: 8 }
 ];
 
 // Per-device isolated state store (keyed by unique deviceId so devices never share data)

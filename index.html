@@ -113,12 +113,13 @@
           </div>
         </header>
 
-        <!-- Filter Pills: Today | This Week | This Month | All -->
+        <!-- Filter Pills: Today | This Week | This Month | All | Lent -->
         <div class="expenses-filter-pills" id="history-filter-pills">
           <button type="button" class="tappy-filter-pill active" data-range="today">Today</button>
           <button type="button" class="tappy-filter-pill" data-range="week">This Week</button>
           <button type="button" class="tappy-filter-pill" data-range="month">This Month</button>
           <button type="button" class="tappy-filter-pill" data-range="all">All</button>
+          <button type="button" class="tappy-filter-pill lent-filter-pill" data-range="lent">🤝 Lent</button>
         </div>
 
         <!-- Scrollable Chronological Expense Groups -->
@@ -237,7 +238,6 @@
             <div class="spending-kpi-card">
               <div class="kpi-card-label" id="spending-kpi-label">Spent this month</div>
               <div class="kpi-card-value" id="spending-kpi-total">₹0</div>
-              <div class="kpi-credit-note hidden" id="spending-credit-note"></div>
             </div>
             <button type="button" class="spending-kpi-card kpi-card-interactive" id="budget-left-card" title="Tap to set monthly budget">
               <div class="kpi-card-label">Budget left</div>
@@ -280,6 +280,21 @@
             <div class="by-category-header">By category</div>
             <div class="by-category-list" id="spending-category-list"></div>
           </div>
+
+          <!-- Compact Lent Money Overview Link (Only shown when you have lent entries) -->
+          <button type="button" class="spending-lent-banner hidden" id="spending-lent-banner">
+            <div class="lent-banner-left">
+              <span class="lent-banner-icon">🤝</span>
+              <div class="lent-banner-text">
+                <div class="lent-banner-title">Money Lent</div>
+                <div class="lent-banner-sub" id="spending-lent-sub">Tap to manage &amp; mark returned</div>
+              </div>
+            </div>
+            <div class="lent-banner-right">
+              <span class="lent-banner-amount" id="spending-lent-amount">₹0</span>
+              <span class="by-cat-chevron">›</span>
+            </div>
+          </button>
         </div>
       </section>
 

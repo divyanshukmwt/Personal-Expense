@@ -232,6 +232,7 @@
     const rowEl = document.getElementById('tap-amount-row');
     const plusEl = document.getElementById('tap-credit-plus');
     const creditBtn = document.getElementById('tap-credit-btn');
+    const noteInput = document.getElementById('tap-note-input');
 
     curEl.textContent = storage.state.settings.currency || '₹';
 
@@ -244,22 +245,47 @@
     digitsEl.textContent = displayStr;
     digitsEl.classList.toggle('long', displayStr.length > 8);
 
-    // Update Credit visual theme on Tap Screen
+    const isLentSelected = ui.selectedCategoryId === 'cat_lent';
+    const isLentMode = isLentSelected && !ui.isCredit;
+
+    // Update Credit / Lent visual theme on Tap Screen
     if (labelEl) {
-      labelEl.textContent = ui.isCredit ? 'How much credited? (Added)' : 'How much?';
+      if (ui.isCredit) {
+        labelEl.textContent = isLentSelected ? 'Returned by someone?' : 'How much credited? (Added)';
+      } else if (isLentMode) {
+        labelEl.textContent = 'Lent to someone?';
+      } else {
+        labelEl.textContent = 'How much?';
+      }
       labelEl.classList.toggle('credit-active', ui.isCredit);
+      labelEl.classList.toggle('lent-active', isLentMode);
     }
-    if (rowEl) rowEl.classList.toggle('credit-active', ui.isCredit);
+    if (rowEl) {
+      rowEl.classList.toggle('credit-active', ui.isCredit);
+      rowEl.classList.toggle('lent-active', isLentMode);
+    }
     if (plusEl) plusEl.classList.toggle('hidden', !ui.isCredit);
     if (creditBtn) {
       creditBtn.classList.toggle('active', ui.isCredit);
       creditBtn.textContent = ui.isCredit ? '+ Credit ✓' : 'Credit';
     }
+    if (noteInput) {
+      noteInput.placeholder = isLentSelected
+        ? "Person's name (e.g. Monish)"
+        : '+ add note';
+    }
 
     const numVal = parseFloat(ui.keypadInput) || 0;
     saveBtn.classList.toggle('ready', numVal > 0);
     saveBtn.classList.toggle('credit-active', ui.isCredit);
-    saveBtn.textContent = ui.isCredit ? 'Save Credit (+)' : 'Save';
+    saveBtn.classList.toggle('lent-active', isLentMode);
+    if (ui.isCredit) {
+      saveBtn.textContent = isLentSelected ? 'Save Returned (+)' : 'Save Credit (+)';
+    } else if (isLentMode) {
+      saveBtn.textContent = 'Save Lent 🤝';
+    } else {
+      saveBtn.textContent = 'Save';
+    }
   }
 
   function renderTapCategories() {
@@ -287,6 +313,7 @@
         triggerClick('tap');
         ui.selectedCategoryId = cat.id;
         renderTapCategories();
+        renderTapAmount();
       });
 
       strip.appendChild(btn);
@@ -403,6 +430,8 @@
 
     const toastMsg = saved.isCredit
       ? `💚 +${formatCurrency(saved.amount)} credited in ${cat.name}`
+      : saved.isLent
+      ? `🤝 ${formatCurrency(saved.amount)} lent to ${saved.lentPerson || 'Someone'}`
       : `${cat.emoji} ${formatCurrency(saved.amount)} saved in ${cat.name}`;
 
     showToast(toastMsg, async () => {
@@ -564,10 +593,174 @@
     });
   }
 
+  function isLentEntry(exp) {
+    return Boolean(exp && (exp.isLent || (exp.categoryId === 'cat_lent' && !exp.isCredit && !exp.isLentReturn)));
+  }
+
+  function getLentRemaining(exp) {
+    const returned = Number(exp.lentReturnedAmount) || 0;
+    return Math.max(0, Math.round((exp.amount - returned) * 100) / 100);
+  }
+
+  function openLentRepaymentModal(lentExp) {
+    const person = lentExp.lentPerson || lentExp.note || 'Someone';
+    const remaining = getLentRemaining(lentExp);
+
+    openGenericSheet({
+      title: `Received from ${person}`,
+      bodyHTML: `
+        <div class="sheet-field">
+          <label class="sheet-label" for="lent-return-amount">AMOUNT RETURNED (REMAINING: ${formatCurrency(remaining)})</label>
+          <input type="number" id="lent-return-amount" class="sheet-text-input large-num" value="${remaining}" min="0.01" step="0.01" />
+        </div>
+        <div class="sheet-field">
+          <label class="sheet-label" for="lent-return-note">NOTE (OPTIONAL)</label>
+          <input type="text" id="lent-return-note" class="sheet-text-input" placeholder="e.g. UPI / Cash returned" maxlength="60" />
+        </div>
+      `,
+      actionText: 'Confirm ✓',
+      onAction: async () => {
+        const amt = parseFloat(document.getElementById('lent-return-amount').value);
+        const note = document.getElementById('lent-return-note').value.trim();
+        if (!amt || amt <= 0) return;
+
+        const res = await storage.recordLentRepayment(lentExp.id, amt, note);
+        if (!res) return;
+        triggerClick('save');
+        closeGenericSheet();
+        renderHistoryView();
+        renderSpendingView();
+        showToast(`💚 ${formatCurrency(amt)} received back from ${person}`);
+      }
+    });
+  }
+
+  function renderLentManagerView() {
+    const container = document.getElementById('history-groups-container');
+    const totalEl = document.getElementById('history-total-amount');
+    const totalLabelEl = document.querySelector('.total-bar-label');
+    const creditSubEl = document.getElementById('history-credit-sub');
+
+    const lentItems = storage.state.expenses.filter((e) => isLentEntry(e));
+    const pending = lentItems.filter((e) => getLentRemaining(e) > 0.005);
+    const settled = lentItems.filter((e) => getLentRemaining(e) <= 0.005);
+
+    const totalOwed = pending.reduce((sum, e) => sum + getLentRemaining(e), 0);
+    const totalReturned = lentItems.reduce((sum, e) => sum + (Number(e.lentReturnedAmount) || 0), 0);
+
+    if (totalLabelEl) totalLabelEl.textContent = 'Owed to you';
+    totalEl.textContent = formatCurrency(totalOwed);
+    totalEl.classList.remove('credit-positive');
+    totalEl.classList.toggle('lent-amber', totalOwed > 0);
+    if (creditSubEl) {
+      if (totalReturned > 0) {
+        creditSubEl.textContent = `Returned back: ${formatCurrency(totalReturned)}`;
+        creditSubEl.classList.remove('hidden');
+      } else {
+        creditSubEl.classList.add('hidden');
+      }
+    }
+
+    container.innerHTML = '';
+
+    // Summary KPIs
+    const summaryEl = document.createElement('div');
+    summaryEl.className = 'lent-summary-row';
+    summaryEl.innerHTML = `
+      <div class="lent-summary-card">
+        <span class="lent-summary-label">Pending (Owed)</span>
+        <span class="lent-summary-val owed">${formatCurrency(totalOwed)}</span>
+      </div>
+      <div class="lent-summary-card">
+        <span class="lent-summary-label">Received Back</span>
+        <span class="lent-summary-val returned">${formatCurrency(totalReturned)}</span>
+      </div>
+    `;
+    container.appendChild(summaryEl);
+
+    if (lentItems.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-placeholder';
+      empty.innerHTML = 'No lent money tracked yet.<br/><span style="font-size:12.5px; color:#55555B;">Select 🤝 Lent on the Tap screen and type the person\'s name.</span>';
+      container.appendChild(empty);
+      return;
+    }
+
+    const renderCards = (list, heading, isPending) => {
+      if (list.length === 0) return;
+      const lbl = document.createElement('div');
+      lbl.className = 'lent-section-label';
+      lbl.textContent = heading;
+      container.appendChild(lbl);
+
+      list.forEach((exp) => {
+        const person = exp.lentPerson || exp.note || 'Someone';
+        const remaining = getLentRemaining(exp);
+        const returnedAmt = Number(exp.lentReturnedAmount) || 0;
+        const card = document.createElement('div');
+        card.className = 'lent-card';
+
+        card.innerHTML = `
+          <div class="lent-card-top">
+            <div class="lent-card-left">
+              <div class="expense-avatar-circle" style="background: ${isPending ? 'rgba(255, 159, 10, 0.16)' : 'rgba(72, 199, 116, 0.16)'}">
+                🤝
+              </div>
+              <div style="min-width:0;">
+                <div class="lent-card-person">
+                  <span>${person}</span>
+                  ${isPending
+                    ? '<span class="lent-badge-owed">OWED</span>'
+                    : '<span class="lent-badge-settled">RETURNED ✓</span>'}
+                </div>
+                <div class="lent-card-meta">
+                  Lent on ${formatDayGroupLabel(exp.timestamp)} • ${formatTime12h(exp.timestamp)}
+                  ${exp.lentReturnedAt ? `<br/>Returned ${formatDayGroupLabel(exp.lentReturnedAt)} • ${formatTime12h(exp.lentReturnedAt)}` : ''}
+                </div>
+              </div>
+            </div>
+            <div class="lent-card-right">
+              <div class="lent-card-owed-amt${isPending ? '' : ' settled'}">${formatCurrency(isPending ? remaining : exp.amount)}</div>
+              ${returnedAmt > 0 && isPending ? `<div class="lent-card-total-sub">of ${formatCurrency(exp.amount)}</div>` : ''}
+            </div>
+          </div>
+          <div class="lent-card-actions">
+            ${isPending ? '<button type="button" class="lent-return-btn">✓ Received Back</button>' : ''}
+            <button type="button" class="lent-edit-btn">Edit</button>
+          </div>
+        `;
+
+        if (isPending) {
+          card.querySelector('.lent-return-btn').addEventListener('click', () => {
+            openLentRepaymentModal(exp);
+          });
+        }
+        card.querySelector('.lent-edit-btn').addEventListener('click', () => {
+          openEditExpenseModal(exp.id);
+        });
+
+        container.appendChild(card);
+      });
+    };
+
+    renderCards(pending, `Pending (${pending.length})`, true);
+    renderCards(settled, `Settled (${settled.length})`, false);
+  }
+
   function renderHistoryView() {
     document.querySelectorAll('#history-filter-pills .tappy-filter-pill').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.range === ui.historyRange);
     });
+
+    if (ui.historyRange === 'lent') {
+      renderLentManagerView();
+      return;
+    }
+
+    const totalLabelEl = document.querySelector('.total-bar-label');
+    if (totalLabelEl) totalLabelEl.textContent = 'Total';
+    const totalEl = document.getElementById('history-total-amount');
+    totalEl.classList.remove('lent-amber');
 
     const filtered = getHistoryFilteredExpenses();
 
@@ -583,7 +776,6 @@
     });
     const netTotal = grossExpenses - totalCredits;
 
-    const totalEl = document.getElementById('history-total-amount');
     const creditSubEl = document.getElementById('history-credit-sub');
 
     if (netTotal < 0) {
@@ -674,9 +866,26 @@
         const row = document.createElement('div');
         row.className = 'expense-item-row';
         const noteDisplay = exp.note || '';
+        const isLentRow = isLentEntry(exp);
+        const lentRemaining = isLentRow ? getLentRemaining(exp) : 0;
         const amountStr = exp.isCredit
           ? `+${formatCurrency(exp.amount)}`
           : formatCurrency(exp.amount);
+
+        let badgeHtml = '';
+        if (exp.isLentReturn) {
+          badgeHtml = '<span class="lent-badge-settled">RETURNED</span>';
+        } else if (exp.isCredit) {
+          badgeHtml = '<span class="credit-badge-pill">+ CREDIT</span>';
+        } else if (isLentRow) {
+          badgeHtml = lentRemaining > 0.005
+            ? '<span class="lent-badge-owed">OWED</span>'
+            : '<span class="lent-badge-settled">RETURNED ✓</span>';
+        }
+
+        const amountColorClass = exp.isCredit
+          ? ' credit-amount'
+          : (isLentRow && lentRemaining > 0.005 ? ' lent-amount' : '');
 
         row.innerHTML = `
           <div class="expense-item-left">
@@ -686,13 +895,13 @@
             <div class="expense-text-col">
               <div class="expense-cat-title">
                 <span>${cat.name}</span>
-                ${exp.isCredit ? '<span class="credit-badge-pill">+ CREDIT</span>' : ''}
+                ${badgeHtml}
               </div>
               ${noteDisplay ? `<div class="expense-note-sub">${noteDisplay}</div>` : ''}
             </div>
           </div>
           <div class="expense-item-right">
-            <div class="expense-amount-val${exp.isCredit ? ' credit-amount' : ''}">${amountStr}</div>
+            <div class="expense-amount-val${amountColorClass}">${amountStr}</div>
             <div class="expense-time-sub">${formatTime12h(exp.timestamp)}</div>
           </div>
         `;
@@ -906,9 +1115,12 @@
 
     const periodExpenses = storage.state.expenses.filter((e) => e.timestamp >= startTs);
 
+    // Exclude Lent transactions from actual Spending analytics (Lent is tracked separately in the Money Lent banner)
+    const spendingEntries = periodExpenses.filter((e) => e.categoryId !== 'cat_lent' && !e.isLent && !e.isLentReturn);
+
     let grossSpent = 0;
     let totalCredited = 0;
-    periodExpenses.forEach((e) => {
+    spendingEntries.forEach((e) => {
       if (e.isCredit) {
         totalCredited += e.amount;
       } else {
@@ -918,25 +1130,15 @@
     const netSpent = grossSpent - totalCredited;
     const totalSpent = Math.max(0, netSpent);
 
+    // On the Spending main dashboard, do NOT show credit text/badges — only the money color changes to green if net is positive
     document.getElementById('spending-kpi-label').textContent = labelText;
     const kpiTotalEl = document.getElementById('spending-kpi-total');
     if (netSpent < 0) {
-      kpiTotalEl.textContent = `+${formatCurrency(Math.abs(netSpent))}`;
+      kpiTotalEl.textContent = formatCurrency(Math.abs(netSpent));
       kpiTotalEl.style.color = 'var(--tappy-green)';
     } else {
       kpiTotalEl.textContent = formatCurrency(totalSpent);
       kpiTotalEl.style.color = '';
-    }
-
-    const creditNoteEl = document.getElementById('spending-credit-note');
-    if (creditNoteEl) {
-      if (totalCredited > 0) {
-        creditNoteEl.textContent = `+${formatCurrency(totalCredited)} credited deducted`;
-        creditNoteEl.classList.remove('hidden');
-      } else {
-        creditNoteEl.textContent = '';
-        creditNoteEl.classList.add('hidden');
-      }
     }
 
     // Budget left KPI Card
@@ -962,39 +1164,60 @@
     document.getElementById('spending-daily-avg').textContent = `${formatCurrency(dailyAvg)}/day average`;
 
     // Interactive Spending Trend Bar Chart (Week / Month / Year)
-    renderSpendingChart(period, periodExpenses, totalSpent, dailyAvg, now);
+    renderSpendingChart(period, spendingEntries, totalSpent, dailyAvg, now);
 
-    // By Category Breakdown Card
+    // Update Compact Money Lent Banner on Spending Screen
+    const lentBanner = document.getElementById('spending-lent-banner');
+    if (lentBanner) {
+      const allLent = storage.state.expenses.filter((e) => isLentEntry(e));
+      const pendingLent = allLent.filter((e) => getLentRemaining(e) > 0.005);
+      const totalOwed = pendingLent.reduce((s, e) => s + getLentRemaining(e), 0);
+
+      if (allLent.length > 0) {
+        lentBanner.classList.remove('hidden');
+        document.getElementById('spending-lent-amount').textContent = formatCurrency(totalOwed);
+        document.getElementById('spending-lent-sub').textContent = pendingLent.length > 0
+          ? `${pendingLent.length} pending • Tap to mark returned`
+          : 'All lent money returned ✓';
+      } else {
+        lentBanner.classList.add('hidden');
+      }
+    }
+
+    // By Category Breakdown Card (Do not show credit-only items or credit badges on Spending main dashboard)
     const catListEl = document.getElementById('spending-category-list');
     catListEl.innerHTML = '';
     const stackedBarEl = document.getElementById('spending-stacked-bar');
     if (stackedBarEl) stackedBarEl.innerHTML = '';
 
-    if (periodExpenses.length === 0) {
+    const expenseOnlyEntries = spendingEntries.filter((e) => !e.isCredit);
+
+    if (expenseOnlyEntries.length === 0) {
       catListEl.innerHTML = `<div class="empty-placeholder" style="padding: 24px 0;">No expenses in this period yet.</div>`;
       return;
     }
 
     const catMap = new Map();
-    periodExpenses.forEach((e) => {
-      const prev = catMap.get(e.categoryId) || { amount: 0, credited: 0, items: [] };
+    spendingEntries.forEach((e) => {
+      const prev = catMap.get(e.categoryId) || { amount: 0, expenseCount: 0, items: [] };
       if (e.isCredit) {
         prev.amount -= e.amount;
-        prev.credited += e.amount;
       } else {
         prev.amount += e.amount;
+        prev.expenseCount += 1;
       }
       prev.items.push(e);
       catMap.set(e.categoryId, prev);
     });
 
-    const positiveSum = Array.from(catMap.values()).reduce((s, d) => s + Math.max(0, d.amount), 0) || 1;
+    // Only display categories that actually have spending (don't show pure credit entries on Spending dashboard)
+    const visibleEntries = Array.from(catMap.entries()).filter(([, data]) => data.expenseCount > 0);
+    const positiveSum = visibleEntries.reduce((s, [, d]) => s + Math.max(0, d.amount), 0) || 1;
 
-    const ranked = Array.from(catMap.entries())
+    const ranked = visibleEntries
       .map(([catId, data]) => ({
         category: getCategoryById(catId),
         amount: data.amount,
-        credited: data.credited,
         items: data.items,
         pct: data.amount > 0 ? Math.round((data.amount / positiveSum) * 100) : 0,
         exactPct: data.amount > 0 ? (data.amount / positiveSum) * 100 : 0
@@ -1004,6 +1227,7 @@
     // Render Stacked Multi-Category Bar inside Chart Card
     if (stackedBarEl) {
       ranked.forEach((row) => {
+        if (row.exactPct <= 0) return;
         const seg = document.createElement('div');
         seg.className = 'stacked-bar-seg';
         seg.style.width = `${Math.max(3, row.exactPct)}%`;
@@ -1017,18 +1241,15 @@
       const itemEl = document.createElement('div');
       itemEl.className = 'by-cat-item';
       const isCreditNet = row.amount < 0;
-      const amtStr = isCreditNet
-        ? `+${formatCurrency(Math.abs(row.amount), 2)}`
-        : formatCurrency(row.amount, 2);
+      const amtStr = formatCurrency(Math.abs(row.amount), 2);
 
       itemEl.innerHTML = `
-        <div class="by-cat-accent-bar" style="background: ${isCreditNet ? 'var(--tappy-green)' : row.category.color}"></div>
+        <div class="by-cat-accent-bar" style="background: ${row.category.color}"></div>
         <div class="by-cat-main">
           <div class="by-cat-top-line">
             <div class="by-cat-name-wrap">
               <span>${row.category.emoji}</span>
               <span>${row.category.name}</span>
-              ${row.credited > 0 ? `<span class="credit-badge-pill">+${formatCurrency(row.credited)}</span>` : ''}
             </div>
             <div class="by-cat-amount-wrap">
               <span style="${isCreditNet ? 'color: var(--tappy-green);' : ''}">${amtStr}</span>
@@ -1037,7 +1258,7 @@
           </div>
           <div class="by-cat-bottom-line">
             <div class="by-cat-progress-track">
-              <div class="by-cat-progress-fill" style="width: ${Math.max(4, row.pct)}%; background: ${isCreditNet ? 'var(--tappy-green)' : row.category.color}"></div>
+              <div class="by-cat-progress-fill" style="width: ${Math.max(4, row.pct)}%; background: ${row.category.color}"></div>
             </div>
             <span class="by-cat-pct">${row.pct}%</span>
           </div>
@@ -1574,6 +1795,8 @@
 
     const toastMsg = saved.isCredit
       ? `💚 +${formatCurrency(saved.amount)} credited in ${cat.name}`
+      : saved.isLent
+      ? `🤝 ${formatCurrency(saved.amount)} lent to ${saved.lentPerson || 'Someone'}`
       : `${cat.emoji} ${formatCurrency(saved.amount)} saved in ${cat.name}`;
 
     showToast(toastMsg, async () => {
@@ -1927,6 +2150,14 @@
 
     document.getElementById('budget-left-card').addEventListener('click', openMonthlyBudgetSheet);
 
+    const spendingLentBtn = document.getElementById('spending-lent-banner');
+    if (spendingLentBtn) {
+      spendingLentBtn.addEventListener('click', () => {
+        ui.historyRange = 'lent';
+        switchTab('history');
+      });
+    }
+
     // SETTINGS SCREEN: Row Actions
     document.getElementById('setting-currency-btn').addEventListener('click', openCurrencySheet);
     document.getElementById('setting-language-btn').addEventListener('click', () => {
@@ -2049,11 +2280,14 @@
       const timestamp = dtVal ? new Date(dtVal).getTime() : Date.now();
       if (!amount || amount <= 0) return;
 
+      const isLentUpdated = ui.editingExpenseCatId === 'cat_lent' && !ui.editingExpenseIsCredit;
       await storage.updateExpense(ui.editingExpenseId, {
         amount,
         categoryId: ui.editingExpenseCatId,
         note,
         isCredit: ui.editingExpenseIsCredit,
+        isLent: isLentUpdated,
+        ...(isLentUpdated ? { lentPerson: note || 'Someone' } : {}),
         timestamp
       });
       triggerClick('save');

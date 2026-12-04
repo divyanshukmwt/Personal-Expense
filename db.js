@@ -25,12 +25,12 @@ const IOS_COLORS = [
 
 const CURATED_EMOJIS = [
   '🍔', '🚕', '🛍️', '🎬', '💊', '👤', '✨', '🧾',
-  '☕', '🛒', '📱', '✈️', '🏠', '⚡', '🎁', '🏋️',
-  '📚', '🍕', '🍜', '⛽', '🚇', '🎮', '💇', '🐾',
-  '🍷', '🍰', '💻', '🎵', '🏥', '👟'
+  '🤝', '☕', '🛒', '📱', '✈️', '🏠', '⚡', '🎁',
+  '🏋️', '📚', '🍕', '🍜', '⛽', '🚇', '🎮', '💇',
+  '🐾', '🍷', '🍰', '💻', '🎵', '🏥', '👟'
 ];
 
-// Exact 8 categories from the Tappy screenshots
+// Default categories including dedicated Lent category
 const DEFAULT_CATEGORIES = [
   { id: 'cat_food', name: 'Food', emoji: '🍔', color: '#E06C65', order: 0 },
   { id: 'cat_transport', name: 'Transport', emoji: '🚕', color: '#3EC1B2', order: 1 },
@@ -39,7 +39,8 @@ const DEFAULT_CATEGORIES = [
   { id: 'cat_health', name: 'Health', emoji: '💊', color: '#48C774', order: 4 },
   { id: 'cat_personal', name: 'Personal', emoji: '👤', color: '#5A9EE8', order: 5 },
   { id: 'cat_other', name: 'Other', emoji: '✨', color: '#8FA3BF', order: 6 },
-  { id: 'cat_emi', name: 'EMI', emoji: '🧾', color: '#E8A84E', order: 7 }
+  { id: 'cat_emi', name: 'EMI', emoji: '🧾', color: '#E8A84E', order: 7 },
+  { id: 'cat_lent', name: 'Lent', emoji: '🤝', color: '#FF9F0A', order: 8 }
 ];
 
 const DEFAULT_SETTINGS = {
@@ -140,10 +141,32 @@ class TappyStorage {
       }
     }
 
+    // Ensure existing users automatically receive the dedicated "🤝 Lent" category once
+    this.ensureLentCategory();
+
     // 4. Sync any background Back-Tap expenses from /api/state
     await this.syncFromServer();
 
     return this.state;
+  }
+
+  ensureLentCategory() {
+    const hasLent = this.state.categories.some((c) => c.id === 'cat_lent');
+    const migratedKey = 'tappy_lent_cat_added_v1';
+    if (!hasLent && !localStorage.getItem(migratedKey)) {
+      this.state.categories.push({
+        id: 'cat_lent',
+        name: 'Lent',
+        emoji: '🤝',
+        color: '#FF9F0A',
+        order: this.state.categories.length
+      });
+      try {
+        localStorage.setItem(migratedKey, '1');
+      } catch (_) {}
+      this.syncMirror();
+      this.writeAllToIDB();
+    }
   }
 
   async syncFromServer() {
@@ -299,16 +322,37 @@ class TappyStorage {
     this.pushToServer();
   }
 
-  async addExpense({ amount, categoryId, note = '', isCredit = false, timestamp = Date.now() }) {
+  async addExpense({
+    amount,
+    categoryId,
+    note = '',
+    isCredit = false,
+    isLentReturn = false,
+    linkedLentId = null,
+    lentPerson = '',
+    timestamp = Date.now()
+  }) {
     const numAmount = Number(amount);
     if (!numAmount || numAmount <= 0) return null;
+
+    const resolvedCatId = categoryId || (this.state.categories[0] && this.state.categories[0].id) || 'cat_food';
+    const isLentOut = resolvedCatId === 'cat_lent' && !isCredit && !isLentReturn;
+    const cleanNote = String(note || '').trim();
 
     const expense = {
       id: 'exp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
       amount: Math.round(numAmount * 100) / 100,
-      categoryId: categoryId || (this.state.categories[0] && this.state.categories[0].id) || 'cat_food',
-      note: String(note || '').trim(),
+      categoryId: resolvedCatId,
+      note: cleanNote,
       isCredit: Boolean(isCredit),
+      isLent: isLentOut,
+      isLentReturn: Boolean(isLentReturn),
+      linkedLentId: linkedLentId || null,
+      lentPerson: isLentOut ? (String(lentPerson || cleanNote || 'Someone').trim()) : (lentPerson || ''),
+      lentStatus: isLentOut ? 'owed' : null,
+      lentReturnedAmount: isLentOut ? 0 : null,
+      lentReturnedAt: null,
+      lentReturns: isLentOut ? [] : null,
       timestamp: Number(timestamp) || Date.now(),
       createdAt: Date.now()
     };
@@ -317,6 +361,60 @@ class TappyStorage {
     this.state.expenses.sort((a, b) => b.timestamp - a.timestamp);
     await this.saveState();
     return expense;
+  }
+
+  async recordLentRepayment(lentExpenseId, returnAmount, returnNote = '') {
+    const idx = this.state.expenses.findIndex((e) => e.id === lentExpenseId);
+    if (idx === -1) return null;
+
+    const lentExp = this.state.expenses[idx];
+    const amt = Math.round(Number(returnAmount) * 100) / 100;
+    if (!amt || amt <= 0) return null;
+
+    const alreadyReturned = Number(lentExp.lentReturnedAmount) || 0;
+    const nextReturned = Math.round((alreadyReturned + amt) * 100) / 100;
+    const isFullySettled = nextReturned >= lentExp.amount - 0.005;
+    const nowTs = Date.now();
+    const personName = lentExp.lentPerson || lentExp.note || 'Someone';
+
+    const returnRecord = {
+      id: 'ret_' + nowTs + '_' + Math.random().toString(36).slice(2, 5),
+      amount: amt,
+      timestamp: nowTs,
+      note: String(returnNote || '').trim()
+    };
+
+    lentExp.isLent = true;
+    lentExp.lentPerson = personName;
+    lentExp.lentReturnedAmount = Math.min(lentExp.amount, nextReturned);
+    lentExp.lentStatus = isFullySettled ? 'settled' : 'owed';
+    if (isFullySettled) {
+      lentExp.lentReturnedAt = nowTs;
+    }
+    if (!Array.isArray(lentExp.lentReturns)) {
+      lentExp.lentReturns = [];
+    }
+    lentExp.lentReturns.push(returnRecord);
+
+    // Also add a clear "Returned" entry in History so you see when they paid you back
+    const returnEntry = {
+      id: 'exp_ret_' + nowTs + '_' + Math.random().toString(36).slice(2, 6),
+      amount: amt,
+      categoryId: 'cat_lent',
+      note: returnNote ? `${personName} • ${returnNote}` : `Returned by ${personName}`,
+      isCredit: true,
+      isLent: false,
+      isLentReturn: true,
+      linkedLentId: lentExp.id,
+      lentPerson: personName,
+      timestamp: nowTs,
+      createdAt: nowTs
+    };
+
+    this.state.expenses.unshift(returnEntry);
+    this.state.expenses.sort((a, b) => b.timestamp - a.timestamp);
+    await this.saveState();
+    return { lentExp, returnEntry };
   }
 
   async updateExpense(id, updates) {
