@@ -29,6 +29,7 @@
     editingExpenseId: null,
     editingExpenseCatId: null,
     editingExpenseIsCredit: false,
+    editingExpenseIsLentReturn: false,
 
     // Back-Tap 3-Step Shortcut Flow state
     backtapAmount: 0,
@@ -771,6 +772,29 @@
     });
   }
 
+  async function switchLentDirection(expenseId) {
+    const exp = storage.state.expenses.find((e) => e.id === expenseId);
+    if (!exp || !isLentEntry(exp)) return;
+
+    const nextDirection = exp.lentDirection === 'borrowed' ? 'lent' : 'borrowed';
+    const nextIsCredit = nextDirection === 'borrowed';
+
+    await storage.updateExpense(exp.id, {
+      isLent: true,
+      lentDirection: nextDirection,
+      isCredit: nextIsCredit
+    });
+    triggerClick('tap');
+    renderHistoryView();
+    renderSpendingView();
+    renderTapPendingLentBar();
+    showToast(
+      nextDirection === 'borrowed'
+        ? '⇄ Switched to You Owe'
+        : '⇄ Switched to Owed to You'
+    );
+  }
+
   function renderLentManagerView() {
     const container = document.getElementById('history-groups-container');
     const totalEl = document.getElementById('history-total-amount');
@@ -880,6 +904,7 @@
           </div>
           <div class="lent-card-actions">
             ${isPending ? `<button type="button" class="lent-return-btn${isBorrowed ? ' pay-back-btn' : ''}">${isBorrowed ? '✓ Paid Back' : '✓ Received Back'}</button>` : ''}
+            ${isPending ? `<button type="button" class="lent-switch-btn" title="Switch between Owed to You and You Owe">⇄ ${isBorrowed ? 'Owed to You' : 'You Owe'}</button>` : ''}
             <button type="button" class="lent-edit-btn">Edit</button>
           </div>
         `;
@@ -887,6 +912,9 @@
         if (isPending) {
           card.querySelector('.lent-return-btn').addEventListener('click', () => {
             openLentRepaymentModal(exp);
+          });
+          card.querySelector('.lent-switch-btn').addEventListener('click', () => {
+            switchLentDirection(exp.id);
           });
         }
         card.querySelector('.lent-edit-btn').addEventListener('click', () => {
@@ -1609,13 +1637,29 @@
   function updateEditTypeToggle() {
     const expBtn = document.getElementById('edit-type-expense');
     const credBtn = document.getElementById('edit-type-credit');
+    const labelEl = document.getElementById('edit-type-label');
     const titleEl = document.getElementById('exp-sheet-title');
     if (!expBtn || !credBtn) return;
+
+    const isLentMode = ui.editingExpenseCatId === 'cat_lent' && !ui.editingExpenseIsLentReturn;
+
+    if (labelEl) {
+      labelEl.textContent = isLentMode ? 'LENT DIRECTION' : 'TRANSACTION TYPE';
+    }
+
+    expBtn.textContent = isLentMode ? 'Owed to You' : 'Expense';
+    credBtn.textContent = isLentMode ? 'You Owe' : '+ Credit (Added)';
+    expBtn.classList.toggle('lent-owed-mode', isLentMode);
+    credBtn.classList.toggle('lent-borrowed-mode', isLentMode);
 
     expBtn.classList.toggle('active', !ui.editingExpenseIsCredit);
     credBtn.classList.toggle('active', ui.editingExpenseIsCredit);
     if (titleEl) {
-      titleEl.textContent = ui.editingExpenseIsCredit ? 'Edit Credit (+)' : 'Edit Expense';
+      if (isLentMode) {
+        titleEl.textContent = ui.editingExpenseIsCredit ? 'Edit Borrowed (You Owe)' : 'Edit Lent (Owed to You)';
+      } else {
+        titleEl.textContent = ui.editingExpenseIsCredit ? 'Edit Credit (+)' : 'Edit Expense';
+      }
     }
   }
 
@@ -1626,7 +1670,10 @@
 
     ui.editingExpenseId = exp.id;
     ui.editingExpenseCatId = exp.categoryId;
-    ui.editingExpenseIsCredit = Boolean(exp.isCredit);
+    ui.editingExpenseIsLentReturn = Boolean(exp.isLentReturn);
+    ui.editingExpenseIsCredit = exp.categoryId === 'cat_lent' && !exp.isLentReturn
+      ? (exp.lentDirection === 'borrowed' || Boolean(exp.isCredit))
+      : Boolean(exp.isCredit);
     updateEditTypeToggle();
 
     document.getElementById('edit-exp-amount').value = exp.amount;
@@ -1646,6 +1693,7 @@
         btn.innerHTML = `<span>${cat.emoji}</span><span>${cat.name}</span>`;
         btn.addEventListener('click', () => {
           ui.editingExpenseCatId = cat.id;
+          updateEditTypeToggle();
           renderPills();
         });
         grid.appendChild(btn);
@@ -2447,21 +2495,45 @@
       const timestamp = dtVal ? new Date(dtVal).getTime() : Date.now();
       if (!amount || amount <= 0) return;
 
-      const isLentUpdated = ui.editingExpenseCatId === 'cat_lent' && !ui.editingExpenseIsCredit;
-      await storage.updateExpense(ui.editingExpenseId, {
+      const existingExp = storage.state.expenses.find((e) => e.id === ui.editingExpenseId);
+      const isLentReturn = Boolean(existingExp && existingExp.isLentReturn);
+      const isLentTracker = ui.editingExpenseCatId === 'cat_lent' && !isLentReturn;
+      const lentDirection = isLentTracker
+        ? (ui.editingExpenseIsCredit ? 'borrowed' : 'lent')
+        : (isLentReturn ? existingExp.lentDirection : null);
+
+      const updates = {
         amount,
         categoryId: ui.editingExpenseCatId,
         note,
         isCredit: ui.editingExpenseIsCredit,
-        isLent: isLentUpdated,
-        ...(isLentUpdated ? { lentPerson: note || 'Someone' } : {}),
+        isLent: isLentTracker,
         timestamp
-      });
+      };
+
+      if (isLentTracker) {
+        updates.lentDirection = lentDirection;
+        updates.lentPerson = note || (existingExp && existingExp.lentPerson) || 'Someone';
+        if (!existingExp || !existingExp.lentStatus) {
+          updates.lentStatus = 'owed';
+          updates.lentReturnedAmount = 0;
+          updates.lentReturns = [];
+        }
+      } else if (!isLentReturn) {
+        updates.lentDirection = null;
+        updates.lentStatus = null;
+      }
+
+      await storage.updateExpense(ui.editingExpenseId, updates);
       triggerClick('save');
       document.getElementById('expense-sheet-backdrop').classList.add('hidden');
       renderHistoryView();
       renderSpendingView();
-      showToast(ui.editingExpenseIsCredit ? '💚 Credit updated' : 'Expense updated');
+      renderTapPendingLentBar();
+      const toastMsg = isLentTracker
+        ? (lentDirection === 'borrowed' ? '🤝 Updated to You Owe' : '🤝 Updated to Owed to You')
+        : (ui.editingExpenseIsCredit ? '💚 Credit updated' : 'Expense updated');
+      showToast(toastMsg);
     });
 
     document.getElementById('exp-sheet-delete').addEventListener('click', () => {
