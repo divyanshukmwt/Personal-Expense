@@ -793,6 +793,10 @@ input[type="number"] {
   color: var(--text-white);
 }
 
+.expense-amount-val.expense-debit {
+  color: #FF453A;
+}
+
 .expense-amount-val.credit-amount,
 .day-header-total.credit-positive,
 .total-bar-amount.credit-positive {
@@ -1293,6 +1297,91 @@ input[type="number"] {
   color: var(--text-white);
 }
 
+.kpi-budget-bar {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  margin-top: 2px;
+}
+
+.kpi-budget-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--tappy-green);
+  transition: width 0.3s ease, background 0.2s ease;
+}
+
+.spending-cashflow-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.cashflow-pill {
+  background: var(--surface-card);
+  border-radius: 14px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cashflow-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: #6E6E73;
+}
+
+.cashflow-val {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-white);
+}
+
+.cashflow-val.debit {
+  color: #FF453A;
+}
+
+.cashflow-val.credit {
+  color: var(--tappy-green);
+}
+
+.spending-insights-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.insight-chip {
+  background: rgba(255, 255, 255, 0.04);
+  border: 0.5px solid #222227;
+  border-radius: 14px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.insight-label {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: #6E6E73;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.insight-val {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #E5E5EA;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .spending-pace-block {
   display: flex;
   flex-direction: column;
@@ -1431,9 +1520,25 @@ input[type="number"] {
   background: rgba(78, 205, 196, 0.55);
 }
 
+.spending-bar-col.has-spend.above-avg .spending-bar-fill {
+  background: rgba(255, 107, 94, 0.72);
+}
+
 .spending-bar-col.active .spending-bar-fill {
   background: var(--tappy-teal);
   box-shadow: 0 0 12px rgba(78, 205, 196, 0.45);
+}
+
+.spending-bar-col.above-avg.active .spending-bar-fill {
+  background: #FF6B5E;
+  box-shadow: 0 0 12px rgba(255, 107, 94, 0.45);
+}
+
+.by-cat-count {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #6E6E73;
+  margin-left: 4px;
 }
 
 .spending-bar-label {

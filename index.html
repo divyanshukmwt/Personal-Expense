@@ -248,7 +248,26 @@
             <button type="button" class="spending-kpi-card kpi-card-interactive" id="budget-left-card" title="Tap to set monthly budget">
               <div class="kpi-card-label">Budget left</div>
               <div class="kpi-card-value" id="spending-budget-left">—</div>
+              <div class="kpi-budget-bar hidden" id="spending-budget-bar">
+                <div class="kpi-budget-fill" id="spending-budget-fill"></div>
+              </div>
             </button>
+          </div>
+
+          <!-- Cashflow Summary Strip (Spent vs Credited vs Txns) -->
+          <div class="spending-cashflow-row" id="spending-cashflow-row">
+            <div class="cashflow-pill">
+              <span class="cashflow-label">Spent (Out)</span>
+              <span class="cashflow-val debit" id="spending-gross-spent">₹0</span>
+            </div>
+            <div class="cashflow-pill">
+              <span class="cashflow-label">Credited (In)</span>
+              <span class="cashflow-val credit" id="spending-total-credited">₹0</span>
+            </div>
+            <div class="cashflow-pill">
+              <span class="cashflow-label">Transactions</span>
+              <span class="cashflow-val" id="spending-txn-count">0</span>
+            </div>
           </div>
 
           <!-- Pace & Daily Average Info -->
@@ -257,6 +276,22 @@
               On pace for <span class="pace-highlight" id="spending-pace-amount">₹6,674</span>
             </div>
             <div class="pace-subline" id="spending-daily-avg">₹222/day average</div>
+          </div>
+
+          <!-- Quick Insights Strip -->
+          <div class="spending-insights-row hidden" id="spending-insights-row">
+            <div class="insight-chip">
+              <span class="insight-label">Top Category</span>
+              <span class="insight-val" id="insight-top-cat">—</span>
+            </div>
+            <div class="insight-chip">
+              <span class="insight-label" id="insight-peak-label">Peak Day</span>
+              <span class="insight-val" id="insight-peak-val">—</span>
+            </div>
+            <div class="insight-chip">
+              <span class="insight-label">Avg / Txn</span>
+              <span class="insight-val" id="insight-avg-txn">—</span>
+            </div>
           </div>
 
           <!-- Interactive Spending Trend Chart Card (Week / Month / Year) -->

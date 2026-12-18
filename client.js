@@ -1053,7 +1053,7 @@
         const lentRemaining = isLentRow ? getLentRemaining(exp) : 0;
         const amountStr = exp.isCredit
           ? `+${formatCurrency(exp.amount)}`
-          : formatCurrency(exp.amount);
+          : `-${formatCurrency(exp.amount)}`;
 
         let badgeHtml = '';
         if (exp.isLentReturn) {
@@ -1074,7 +1074,7 @@
 
         const amountColorClass = exp.isCredit
           ? ' credit-amount'
-          : (isLentRow && lentRemaining > 0.005 ? ' lent-amount' : '');
+          : (isLentRow && lentRemaining > 0.005 ? ' lent-amount' : ' expense-debit');
 
         row.innerHTML = `
           <div class="expense-item-left">
@@ -1157,17 +1157,17 @@
         const dt = new Date(y, m, d - i);
         const s = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate(), 0, 0, 0).getTime();
         const e = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() + 1, 0, 0, 0).getTime();
+        const bucketItems = periodExpenses.filter((exp) => exp.timestamp >= s && exp.timestamp < e);
         const val = Math.max(
           0,
-          periodExpenses
-            .filter((exp) => exp.timestamp >= s && exp.timestamp < e)
-            .reduce((sum, exp) => sum + (exp.isCredit ? -exp.amount : exp.amount), 0)
+          bucketItems.reduce((sum, exp) => sum + (exp.isCredit ? -exp.amount : exp.amount), 0)
         );
 
         buckets.push({
           label: dt.toLocaleDateString('en-US', { weekday: 'short' }),
           fullLabel: dt.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }),
           value: val,
+          count: bucketItems.length,
           active: i === 0
         });
       }
@@ -1180,11 +1180,10 @@
       for (let day = 1; day <= daysInMonth; day++) {
         const s = new Date(y, m, day, 0, 0, 0).getTime();
         const e = new Date(y, m, day + 1, 0, 0, 0).getTime();
+        const bucketItems = periodExpenses.filter((exp) => exp.timestamp >= s && exp.timestamp < e);
         const val = Math.max(
           0,
-          periodExpenses
-            .filter((exp) => exp.timestamp >= s && exp.timestamp < e)
-            .reduce((sum, exp) => sum + (exp.isCredit ? -exp.amount : exp.amount), 0)
+          bucketItems.reduce((sum, exp) => sum + (exp.isCredit ? -exp.amount : exp.amount), 0)
         );
 
         const showTick = day === 1 || day % 5 === 0 || day === daysInMonth;
@@ -1192,6 +1191,7 @@
           label: showTick ? String(day) : '',
           fullLabel: `${monthName} ${day}`,
           value: val,
+          count: bucketItems.length,
           active: day === d
         });
       }
@@ -1204,17 +1204,17 @@
       monthNames.forEach((mName, mIdx) => {
         const s = new Date(y, mIdx, 1, 0, 0, 0).getTime();
         const e = new Date(y, mIdx + 1, 1, 0, 0, 0).getTime();
+        const bucketItems = periodExpenses.filter((exp) => exp.timestamp >= s && exp.timestamp < e);
         const val = Math.max(
           0,
-          periodExpenses
-            .filter((exp) => exp.timestamp >= s && exp.timestamp < e)
-            .reduce((sum, exp) => sum + (exp.isCredit ? -exp.amount : exp.amount), 0)
+          bucketItems.reduce((sum, exp) => sum + (exp.isCredit ? -exp.amount : exp.amount), 0)
         );
 
         buckets.push({
           label: mName.slice(0, 1),
           fullLabel: `${mName} ${y}`,
           value: val,
+          count: bucketItems.length,
           active: mIdx === m
         });
       });
@@ -1222,9 +1222,10 @@
 
     const maxVal = Math.max(...buckets.map((b) => b.value), 1);
     const activeBucket = buckets.find((b) => b.active) || buckets[buckets.length - 1];
-    calloutEl.textContent = activeBucket
-      ? `${activeBucket.fullLabel}: ${formatCurrency(activeBucket.value)}`
-      : formatCurrency(totalSpent);
+    const formatCallout = (b) => b.count > 0
+      ? `${b.fullLabel}: ${formatCurrency(b.value)} (${b.count})`
+      : `${b.fullLabel}: ${formatCurrency(b.value)}`;
+    calloutEl.textContent = activeBucket ? formatCallout(activeBucket) : formatCurrency(totalSpent);
 
     // Position Horizontal Dashed Average Guide Line
     const avgMetric = period === 'year' ? Math.round(totalSpent / 12) : dailyAvg;
@@ -1239,7 +1240,8 @@
 
     buckets.forEach((b) => {
       const col = document.createElement('div');
-      col.className = `spending-bar-col${b.value > 0 ? ' has-spend' : ''}${b.active ? ' active' : ''}`;
+      const isAboveAvg = avgMetric > 0 && b.value > avgMetric;
+      col.className = `spending-bar-col${b.value > 0 ? ' has-spend' : ''}${isAboveAvg ? ' above-avg' : ''}${b.active ? ' active' : ''}`;
       const heightPct = b.value > 0 ? Math.max(8, Math.round((b.value / maxVal) * 100)) : 4;
 
       col.innerHTML = `
@@ -1253,11 +1255,13 @@
         triggerClick('tap');
         stageEl.querySelectorAll('.spending-bar-col').forEach((el) => el.classList.remove('active'));
         col.classList.add('active');
-        calloutEl.textContent = `${b.fullLabel}: ${formatCurrency(b.value)}`;
+        calloutEl.textContent = formatCallout(b);
       });
 
       stageEl.appendChild(col);
     });
+
+    return buckets;
   }
 
   function renderSpendingView() {
@@ -1330,11 +1334,15 @@
       kpiTotalEl.style.color = '';
     }
 
-    // Budget left KPI Card
+    // Budget left KPI Card + visual progress bar
     const budgetLimit = Number(storage.state.settings.monthlyBudget) || 0;
     const budgetLeftEl = document.getElementById('spending-budget-left');
+    const budgetBarEl = document.getElementById('spending-budget-bar');
+    const budgetFillEl = document.getElementById('spending-budget-fill');
     if (budgetLimit <= 0) {
       budgetLeftEl.textContent = '—';
+      budgetLeftEl.style.color = '';
+      if (budgetBarEl) budgetBarEl.classList.add('hidden');
     } else {
       const scaledLimit = period === 'week'
         ? Math.round(budgetLimit / 4.3)
@@ -1343,7 +1351,23 @@
         : budgetLimit;
       const left = scaledLimit - netSpent;
       budgetLeftEl.textContent = left >= 0 ? formatCurrency(left) : `-${formatCurrency(Math.abs(left))}`;
+      const usedPct = scaledLimit > 0 ? Math.max(0, Math.round((netSpent / scaledLimit) * 100)) : 0;
+      const barColor = usedPct >= 95 ? '#FF453A' : usedPct >= 75 ? '#FF9F0A' : 'var(--tappy-green)';
+      budgetLeftEl.style.color = left < 0 ? '#FF453A' : '';
+      if (budgetBarEl && budgetFillEl) {
+        budgetBarEl.classList.remove('hidden');
+        budgetFillEl.style.width = `${Math.min(100, usedPct)}%`;
+        budgetFillEl.style.background = barColor;
+      }
     }
+
+    // Cashflow Summary Strip (Spent Out vs Credited In vs Txns)
+    const grossEl = document.getElementById('spending-gross-spent');
+    const creditedEl = document.getElementById('spending-total-credited');
+    const txnCountEl = document.getElementById('spending-txn-count');
+    if (grossEl) grossEl.textContent = grossSpent > 0 ? `-${formatCurrency(grossSpent)}` : formatCurrency(0);
+    if (creditedEl) creditedEl.textContent = totalCredited > 0 ? `+${formatCurrency(totalCredited)}` : formatCurrency(0);
+    if (txnCountEl) txnCountEl.textContent = String(spendingEntries.length);
 
     // Pace & Daily Average Calculation
     const dailyAvg = Math.round(totalSpent / elapsedDays);
@@ -1353,7 +1377,7 @@
     document.getElementById('spending-daily-avg').textContent = `${formatCurrency(dailyAvg)}/day average`;
 
     // Interactive Spending Trend Bar Chart (Week / Month / Year)
-    renderSpendingChart(period, spendingEntries, totalSpent, dailyAvg, now);
+    const chartBuckets = renderSpendingChart(period, spendingEntries, totalSpent, dailyAvg, now) || [];
 
     // Update Compact Money Lent Banner on Spending Screen (All-Time Pending)
     const lentBanner = document.getElementById('spending-lent-banner');
@@ -1385,8 +1409,10 @@
     if (stackedBarEl) stackedBarEl.innerHTML = '';
 
     const expenseOnlyEntries = spendingEntries.filter((e) => !e.isCredit);
+    const insightsRowEl = document.getElementById('spending-insights-row');
 
     if (expenseOnlyEntries.length === 0) {
+      if (insightsRowEl) insightsRowEl.classList.add('hidden');
       catListEl.innerHTML = `<div class="empty-placeholder" style="padding: 24px 0;">No expenses in this period yet.</div>`;
       return;
     }
@@ -1412,11 +1438,37 @@
       .map(([catId, data]) => ({
         category: getCategoryById(catId),
         amount: data.amount,
+        expenseCount: data.expenseCount,
         items: data.items,
         pct: data.amount > 0 ? Math.round((data.amount / positiveSum) * 100) : 0,
         exactPct: data.amount > 0 ? (data.amount / positiveSum) * 100 : 0
       }))
       .sort((a, b) => b.amount - a.amount);
+
+    // Populate Quick Insights Strip
+    if (insightsRowEl) {
+      insightsRowEl.classList.remove('hidden');
+      const topCatEl = document.getElementById('insight-top-cat');
+      const peakLblEl = document.getElementById('insight-peak-label');
+      const peakValEl = document.getElementById('insight-peak-val');
+      const avgTxnEl = document.getElementById('insight-avg-txn');
+
+      if (topCatEl && ranked.length > 0) {
+        topCatEl.textContent = `${ranked[0].category.emoji} ${ranked[0].category.name} (${ranked[0].pct}%)`;
+      }
+      if (peakLblEl) {
+        peakLblEl.textContent = period === 'year' ? 'Peak Month' : 'Peak Day';
+      }
+      const peakBucket = chartBuckets.reduce((best, b) => (b.value > (best ? best.value : 0) ? b : best), null);
+      if (peakValEl) {
+        peakValEl.textContent = peakBucket && peakBucket.value > 0
+          ? `${peakBucket.fullLabel} • ${formatCurrency(peakBucket.value)}`
+          : '—';
+      }
+      if (avgTxnEl) {
+        avgTxnEl.textContent = formatCurrency(Math.round(grossSpent / expenseOnlyEntries.length));
+      }
+    }
 
     // Render Stacked Multi-Category Bar inside Chart Card
     if (stackedBarEl) {
@@ -1444,6 +1496,7 @@
             <div class="by-cat-name-wrap">
               <span>${row.category.emoji}</span>
               <span>${row.category.name}</span>
+              <span class="by-cat-count">(${row.expenseCount})</span>
             </div>
             <div class="by-cat-amount-wrap">
               <span style="${isCreditNet ? 'color: var(--tappy-green);' : ''}">${amtStr}</span>
