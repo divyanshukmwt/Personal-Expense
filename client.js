@@ -2131,7 +2131,7 @@
   }
 
   function exportToCSV() {
-    const rows = [['Date', 'Time', 'Category', 'Amount', 'Currency', 'Note']];
+    const rows = [['Date', 'Time', 'Category', 'Amount', 'Currency', 'Note', 'Type']];
     const pad = (n) => String(n).padStart(2, '0');
 
     storage.state.expenses.forEach((e) => {
@@ -2147,7 +2147,8 @@
         safeCat,
         Number(e.amount).toFixed(2),
         storage.state.settings.currencyCode || 'INR',
-        safeNote
+        safeNote,
+        e.isCredit ? 'Credit' : 'Debit'
       ]);
     });
 

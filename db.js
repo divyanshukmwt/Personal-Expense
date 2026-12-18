@@ -580,7 +580,7 @@ class TappyStorage {
   }
 
   /**
-   * Parses and imports a Tappy CSV file (Date,Time,Category,Amount,Currency,Note)
+   * Parses and imports a Tappy CSV file (Date,Time,Category,Amount,Currency,Note[,Type])
    */
   async importTappyCSV(csvText) {
     const lines = csvText
@@ -624,6 +624,8 @@ class TappyStorage {
       const categoryName = (cols[2] || 'Other').trim();
       const amount = parseFloat(cols[3]);
       const note = cols[5] !== undefined ? cols[5] : '';
+      const typeVal = (cols[6] || '').trim().toLowerCase();
+      const isCredit = typeVal === 'credit' || typeVal === 'true' || typeVal === '1';
 
       if (!amount || isNaN(amount)) continue;
 
@@ -643,7 +645,7 @@ class TappyStorage {
         amount: Math.round(amount * 100) / 100,
         categoryId: this.resolveCategoryIdByName(categoryName),
         note: String(note || ''),
-        isCredit: false,
+        isCredit,
         timestamp: ts,
         createdAt: Date.now()
       });
